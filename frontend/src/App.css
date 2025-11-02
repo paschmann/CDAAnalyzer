@@ -1,0 +1,109 @@
+.App {
+  text-align: center;
+}
+
+.upload-container {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.results-container {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.chart-container {
+  margin: 20px 0;
+  padding: 20px;
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.map-container {
+  height: 500px;
+  margin: 20px 0;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.summary-card {
+  margin: 20px 0;
+}
+
+.parameter-form {
+  background: white;
+  padding: 24px;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+  margin-bottom: 24px;
+}
+
+.upload-dragger {
+  margin-bottom: 24px;
+}
+
+/* Hover marker animation */
+.hover-marker-icon {
+  z-index: 1000 !important;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+.hover-marker-icon > div {
+  position: relative !important;
+}
+
+@keyframes pulse {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.15);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Ensure Leaflet div icons are visible */
+.leaflet-marker-icon.hover-marker-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+/* Snapshot card styling */
+.snapshot-card-inactive {
+  opacity: 0.9;
+  transition: all 0.3s ease-in-out;
+}
+
+.snapshot-card-active {
+  opacity: 1;
+  transition: all 0.3s ease-in-out;
+  box-shadow: 0 4px 12px rgba(24, 144, 255, 0.15) !important;
+  border: 1px solid #1890ff !important;
+}
+
+.snapshot-card-active .ant-card-head {
+  background: linear-gradient(to right, #e6f7ff, #ffffff);
+  border-bottom: 2px solid #1890ff;
+}
+
+.snapshot-card-inactive .ant-card-head-title {
+  color: #8c8c8c;
+}
+
+/* Segment selection styling */
+.chart-container .recharts-wrapper {
+  cursor: crosshair;
+}
+
+.chart-container .recharts-surface {
+  user-select: none;
+}

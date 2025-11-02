@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install)",
+      "Bash(timeout:*)",
+      "Bash(chmod:*)",
+      "Bash(./test-setup.sh:*)",
+      "Bash(lsof:*)",
+      "Bash(xargs kill:*)",
+      "Bash(node test-fit-files.js)",
+      "Bash(npm install:*)",
+      "Bash(node test-api.js)",
+      "Bash(awk:*)",
+      "Bash(node test-altitude.js)",
+      "Bash(node test-altitude-fix.js)",
+      "Bash(node test-cda-with-altitude.js)",
+      "Bash(npm run build)",
+      "Bash(cat:*)",
+      "Bash(node test-weather-api.js)",
+      "Bash(curl:*)",
+      "Bash(node validate-nc-data.js)",
+      "Bash(node:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
