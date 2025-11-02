@@ -163,21 +163,40 @@ function Upload({ setAnalysisResults }) {
               </Select>
             </Form.Item>
 
-            <Form.Item
-              label="Drivetrain Loss (%)"
-              name="drivetrainLoss"
-              rules={[{ required: true, message: 'Please input drivetrain loss' }]}
-              tooltip="Typical values: 2-3% for well-maintained chain drive, 1-2% for belt drive, 3-5% for dirty/worn chain"
-            >
-              <InputNumber
-                min={0}
-                max={10}
-                step={0.5}
-                style={{ width: '100%' }}
-                formatter={value => `${value}%`}
-                parser={value => value.replace('%', '')}
-              />
-            </Form.Item>
+            <Row gutter={16}>
+              <Col span={12}>
+                <Form.Item
+                  label="Drivetrain Loss (%)"
+                  name="drivetrainLoss"
+                  rules={[{ required: true, message: 'Please input drivetrain loss' }]}
+                  tooltip="Typical values: 2-3% for well-maintained chain drive, 1-2% for belt drive, 3-5% for dirty/worn chain"
+                >
+                  <InputNumber
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    style={{ width: '100%' }}
+                    formatter={value => `${value}%`}
+                    parser={value => value.replace('%', '')}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  label="FTP (Watts)"
+                  name="ftp"
+                  tooltip="Functional Threshold Power - optional, enables TSS and IF calculations"
+                >
+                  <InputNumber
+                    min={0}
+                    max={600}
+                    step={1}
+                    placeholder="Optional"
+                    style={{ width: '100%' }}
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
 
             <Collapse ghost>
               <Panel header="Advanced Parameters (Optional)" key="1">

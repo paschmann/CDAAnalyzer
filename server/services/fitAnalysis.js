@@ -2,6 +2,7 @@ var multer = require('multer');
 var FitParser = require('fit-file-parser').default;
 var weatherService = require('./weatherService');
 var cdaCalculator = require('./cdaCalculator');
+var trainingMetrics = require('./trainingMetrics');
 
 // Configure multer for file upload
 var storage = multer.memoryStorage();
@@ -15,6 +16,52 @@ module.exports = {
   analyzeFitFile,
   reanalyze
 };
+
+/**
+ * Calculate average environmental parameters from intervals
+ * @param {Array} intervals - CDA calculation intervals with environmental data
+ * @param {Array} weatherDataPoints - Weather data points
+ * @returns {Object} Average environmental parameters
+ */
+function calculateAverageEnvironmentalParams(intervals, weatherDataPoints) {
+  // If we have intervals with environmental data, calculate averages
+  if (intervals && intervals.length > 0) {
+    const temps = intervals.map(i => i.temperature).filter(t => t !== undefined);
+    const winds = intervals.map(i => i.windSpeed).filter(w => w !== undefined);
+    const windDirs = intervals.map(i => i.windDirection).filter(w => w !== undefined);
+    const humidities = intervals.map(i => i.humidity).filter(h => h !== undefined);
+    const pressures = intervals.map(i => i.pressure).filter(p => p !== undefined);
+
+    return {
+      temperature: temps.length > 0 ? temps.reduce((a, b) => a + b, 0) / temps.length : 20,
+      windSpeed: winds.length > 0 ? winds.reduce((a, b) => a + b, 0) / winds.length : 0,
+      windDirection: windDirs.length > 0 ? windDirs.reduce((a, b) => a + b, 0) / windDirs.length : 0,
+      humidity: humidities.length > 0 ? humidities.reduce((a, b) => a + b, 0) / humidities.length : 50,
+      pressure: pressures.length > 0 ? pressures.reduce((a, b) => a + b, 0) / pressures.length : 1013.25
+    };
+  }
+
+  // Fallback to first weather data point if available
+  if (weatherDataPoints && weatherDataPoints.length > 0) {
+    const first = weatherDataPoints[0];
+    return {
+      temperature: first.temperature || 20,
+      windSpeed: first.windSpeed || 0,
+      windDirection: first.windDirection || 0,
+      humidity: first.humidity || 50,
+      pressure: first.pressure || 1013.25
+    };
+  }
+
+  // Default values
+  return {
+    temperature: 20,
+    windSpeed: 0,
+    windDirection: 0,
+    humidity: 50,
+    pressure: 1013.25
+  };
+}
 
 async function analyzeFitFile(req, res, next) {
   try {
@@ -33,6 +80,7 @@ async function analyzeFitFile(req, res, next) {
       drivetrainLoss: parseFloat(req.body.drivetrainLoss) || 3, // % loss, default 3%
       crr: parseFloat(req.body.crr) || null, // Will be calculated if not provided
       frontalArea: parseFloat(req.body.frontalArea) || null,
+      ftp: parseFloat(req.body.ftp) || null, // Functional Threshold Power (optional)
       temperature: parseFloat(req.body.temperature) || null,
       windSpeed: parseFloat(req.body.windSpeed) || null,
       windDirection: parseFloat(req.body.windDirection) || null,
@@ -64,6 +112,23 @@ async function analyzeFitFile(req, res, next) {
 
     console.log('FIT file parsed successfully');
     console.log('FIT data structure:', Object.keys(fitData));
+
+    // Extract laps from FIT file if available
+    let laps = [];
+    if (fitData.laps && fitData.laps.length > 0) {
+      console.log(`Found ${fitData.laps.length} laps in FIT file`);
+      laps = fitData.laps;
+    } else if (fitData.activity && fitData.activity.sessions) {
+      // Try to extract laps from sessions
+      fitData.activity.sessions.forEach(session => {
+        if (session.laps && session.laps.length > 0) {
+          laps = laps.concat(session.laps);
+        }
+      });
+      if (laps.length > 0) {
+        console.log(`Found ${laps.length} laps in activity sessions`);
+      }
+    }
 
     // Extract records from FIT file - fit-file-parser uses 'activity' structure
     let records = [];
@@ -139,50 +204,100 @@ async function analyzeFitFile(req, res, next) {
       });
     }
 
-    // Get weather data if requested or if not provided by user
-    let weatherData = null;
+    // Get weather data for each interval if requested
     let weatherDataPoints = [];
 
     if (userParams.useWeatherAPI) {
-      console.log('Fetching weather data for entire ride (every 15 minutes)...');
-      weatherDataPoints = await weatherService.getWeatherForRide(processedRecords, 15);
-
-      // Use the first weather point for overall environmental params
-      if (weatherDataPoints.length > 0) {
-        weatherData = weatherDataPoints[0];
-      }
-    } else if (!userParams.temperature || !userParams.windSpeed || !userParams.pressure || !userParams.humidity) {
-      const midpoint = Math.floor(processedRecords.length / 2);
-      const midRecord = processedRecords[midpoint];
-
-      console.log('Fetching single weather data point...');
-      weatherData = await weatherService.getHistoricalWeather(
-        midRecord.lat,
-        midRecord.lon,
-        midRecord.timestamp
-      );
+      console.log('Fetching weather data for entire ride (every 1 minute for 15-second intervals)...');
+      // Fetch weather every 1 minute to provide sufficient coverage for 15-second intervals
+      weatherDataPoints = await weatherService.getWeatherForRide(processedRecords, 1);
+    } else {
+      // Use user-provided values for all intervals
+      console.log('Using user-provided environmental parameters for all intervals');
+      // Create a single weather point with user parameters that will be used for all intervals
+      weatherDataPoints = [{
+        timestamp: processedRecords[0].timestamp,
+        temperature: userParams.temperature || 20,
+        windSpeed: userParams.windSpeed || 0,
+        windDirection: userParams.windDirection || 0,
+        humidity: userParams.humidity || 50,
+        pressure: userParams.pressure || 1013.25
+      }];
     }
 
-    // Merge weather data with user inputs (user inputs take precedence)
-    const environmentalParams = {
-      temperature: userParams.temperature || weatherData?.temperature || 20,
-      windSpeed: userParams.windSpeed || weatherData?.windSpeed || 0,
-      windDirection: userParams.windDirection || weatherData?.windDirection || 0,
-      humidity: userParams.humidity || weatherData?.humidity || 50,
-      pressure: userParams.pressure || weatherData?.pressure || 1013.25
-    };
-
-    console.log('Environmental parameters:', environmentalParams);
-
-    // Calculate CDA for each minute of moving time
-    console.log('Calculating CDA...');
+    // Calculate CDA for each interval with interval-specific weather
+    console.log('Calculating CDA with per-interval weather data...');
     const cdaResults = cdaCalculator.calculateCDA(
       processedRecords,
       userParams,
-      environmentalParams
+      weatherDataPoints
     );
 
     console.log('Analysis complete');
+
+    // Process laps - map them to interval indices
+    let processedLaps = null;
+    if (laps && laps.length > 0) {
+      console.log('Processing lap data...');
+      processedLaps = laps.map((lap, index) => {
+        // Find the interval indices that correspond to this lap's timestamps
+        const lapStartTime = lap.start_time || lap.timestamp;
+        const lapEndTime = new Date(lapStartTime.getTime() + (lap.total_elapsed_time || lap.total_timer_time || 0) * 1000);
+
+        // Find start and end interval indices based on timestamps
+        let startIntervalIndex = null;
+        let endIntervalIndex = null;
+
+        for (let i = 0; i < cdaResults.intervals.length; i++) {
+          const intervalTime = new Date(cdaResults.intervals[i].timestamp);
+
+          if (startIntervalIndex === null && intervalTime >= lapStartTime) {
+            startIntervalIndex = i;
+          }
+
+          if (intervalTime <= lapEndTime) {
+            endIntervalIndex = i;
+          }
+        }
+
+        return {
+          lapNumber: index + 1,
+          startTime: lapStartTime,
+          endTime: lapEndTime,
+          startIntervalIndex: startIntervalIndex,
+          endIntervalIndex: endIntervalIndex,
+          totalDistance: lap.total_distance || 0,
+          avgSpeed: lap.avg_speed || lap.enhanced_avg_speed || 0,
+          maxSpeed: lap.max_speed || lap.enhanced_max_speed || 0,
+          avgPower: lap.avg_power || 0,
+          maxPower: lap.max_power || 0,
+          avgHeartRate: lap.avg_heart_rate || 0,
+          maxHeartRate: lap.max_heart_rate || 0,
+          avgCadence: lap.avg_cadence || 0,
+          totalElapsedTime: lap.total_elapsed_time || lap.total_timer_time || 0,
+          totalAscent: lap.total_ascent || 0,
+          totalDescent: lap.total_descent || 0
+        };
+      });
+
+      console.log(`Processed ${processedLaps.length} laps`);
+    }
+
+    // Calculate average environmental parameters from intervals for backward compatibility
+    const avgEnvironmentalParams = calculateAverageEnvironmentalParams(cdaResults.intervals, weatherDataPoints);
+
+    // Calculate training metrics (NP, IF, TSS, VI, Work, Watts/kg)
+    const summary = {
+      totalRecords: processedRecords.length,
+      duration: (processedRecords.length > 0) ?
+        (new Date(processedRecords[processedRecords.length - 1].timestamp) - new Date(processedRecords[0].timestamp)) / 1000 : 0,
+      avgSpeed: cdaResults.avgSpeed,
+      avgPower: cdaResults.avgPower,
+      avgCDA: cdaResults.avgCDA,
+      totalDistance: processedRecords[processedRecords.length - 1]?.distance || 0
+    };
+
+    const metrics = trainingMetrics.calculateTrainingMetrics(processedRecords, userParams, summary);
 
     // Return results
     res.status(200).json({
@@ -191,18 +306,31 @@ async function analyzeFitFile(req, res, next) {
         records: processedRecords,
         cdaResults: cdaResults,
         weatherData: weatherDataPoints.length > 0 ? weatherDataPoints : null,
+        laps: processedLaps, // Include lap data if available
         summary: {
-          totalRecords: processedRecords.length,
-          duration: (processedRecords.length > 0) ?
-            (new Date(processedRecords[processedRecords.length - 1].timestamp) - new Date(processedRecords[0].timestamp)) / 1000 : 0,
-          avgSpeed: cdaResults.avgSpeed,
-          avgPower: cdaResults.avgPower,
-          avgCDA: cdaResults.avgCDA,
-          totalDistance: processedRecords[processedRecords.length - 1]?.distance || 0
+          ...summary,
+          normalizedPower: metrics.normalizedPower,
+          intensityFactor: metrics.intensityFactor,
+          trainingStressScore: metrics.trainingStressScore,
+          variabilityIndex: metrics.variabilityIndex,
+          work: metrics.work,
+          wattsPerKg: metrics.wattsPerKg
         },
         parameters: {
-          ...userParams,
-          ...environmentalParams
+          riderWeight: userParams.riderWeight,
+          bikeWeight: userParams.bikeWeight,
+          roadSurface: userParams.roadSurface,
+          drivetrainLoss: userParams.drivetrainLoss,
+          crr: userParams.crr,
+          ftp: userParams.ftp,
+          useWeatherAPI: userParams.useWeatherAPI,
+          // Include average environmental parameters for backward compatibility
+          // (actual per-interval values are in cdaResults.intervals)
+          temperature: avgEnvironmentalParams.temperature,
+          windSpeed: avgEnvironmentalParams.windSpeed,
+          windDirection: avgEnvironmentalParams.windDirection,
+          humidity: avgEnvironmentalParams.humidity,
+          pressure: avgEnvironmentalParams.pressure
         }
       }
     });
@@ -244,26 +372,45 @@ async function reanalyze(req, res, next) {
       bikeWeight: parseFloat(parameters.bikeWeight) || 8,
       roadSurface: parameters.roadSurface || 'asphalt',
       drivetrainLoss: parseFloat(parameters.drivetrainLoss) || 3,
+      ftp: parseFloat(parameters.ftp) || null,
       crr: null
     };
 
-    // Use environmental parameters from request
-    const environmentalParams = {
+    // Create weather data points from user parameters
+    // For reanalysis, use the provided environmental parameters for all intervals
+    const weatherDataPoints = [{
+      timestamp: records[0].timestamp,
       temperature: parseFloat(parameters.temperature) || 20,
       windSpeed: parseFloat(parameters.windSpeed) || 0,
       windDirection: parseFloat(parameters.windDirection) || 0,
       humidity: parseFloat(parameters.humidity) || 50,
       pressure: parseFloat(parameters.pressure) || 1013.25
-    };
+    }];
 
-    console.log('Recalculating CDA...');
+    console.log('Recalculating CDA with updated parameters...');
     const cdaResults = cdaCalculator.calculateCDA(
       records,
       userParams,
-      environmentalParams
+      weatherDataPoints
     );
 
     console.log('Reanalysis complete');
+
+    // Calculate average environmental parameters from intervals for backward compatibility
+    const avgEnvironmentalParams = calculateAverageEnvironmentalParams(cdaResults.intervals, weatherDataPoints);
+
+    // Calculate training metrics (NP, IF, TSS, VI, Work, Watts/kg)
+    const summary = {
+      totalRecords: records.length,
+      duration: (records.length > 0) ?
+        (new Date(records[records.length - 1].timestamp) - new Date(records[0].timestamp)) / 1000 : 0,
+      avgSpeed: cdaResults.avgSpeed,
+      avgPower: cdaResults.avgPower,
+      avgCDA: cdaResults.avgCDA,
+      totalDistance: records[records.length - 1]?.distance || 0
+    };
+
+    const metrics = trainingMetrics.calculateTrainingMetrics(records, userParams, summary);
 
     // Return results
     res.status(200).json({
@@ -271,17 +418,28 @@ async function reanalyze(req, res, next) {
       data: {
         cdaResults: cdaResults,
         summary: {
-          totalRecords: records.length,
-          duration: (records.length > 0) ?
-            (new Date(records[records.length - 1].timestamp) - new Date(records[0].timestamp)) / 1000 : 0,
-          avgSpeed: cdaResults.avgSpeed,
-          avgPower: cdaResults.avgPower,
-          avgCDA: cdaResults.avgCDA,
-          totalDistance: records[records.length - 1]?.distance || 0
+          ...summary,
+          normalizedPower: metrics.normalizedPower,
+          intensityFactor: metrics.intensityFactor,
+          trainingStressScore: metrics.trainingStressScore,
+          variabilityIndex: metrics.variabilityIndex,
+          work: metrics.work,
+          wattsPerKg: metrics.wattsPerKg
         },
         parameters: {
-          ...userParams,
-          ...environmentalParams
+          riderWeight: userParams.riderWeight,
+          bikeWeight: userParams.bikeWeight,
+          roadSurface: userParams.roadSurface,
+          drivetrainLoss: userParams.drivetrainLoss,
+          crr: userParams.crr,
+          ftp: userParams.ftp,
+          // Include average environmental parameters for backward compatibility
+          // (actual per-interval values are in cdaResults.intervals)
+          temperature: avgEnvironmentalParams.temperature,
+          windSpeed: avgEnvironmentalParams.windSpeed,
+          windDirection: avgEnvironmentalParams.windDirection,
+          humidity: avgEnvironmentalParams.humidity,
+          pressure: avgEnvironmentalParams.pressure
         }
       }
     });

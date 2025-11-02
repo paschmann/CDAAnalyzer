@@ -20,7 +20,7 @@ module.exports = {
   calculateCDA
 };
 
-function calculateCDA(records, userParams, environmentalParams) {
+function calculateCDA(records, userParams, weatherDataPoints = []) {
   // Group records into 15-second intervals
   const intervals = groupRecordsByInterval(records, 15000); // 15 seconds in milliseconds
 
@@ -42,7 +42,9 @@ function calculateCDA(records, userParams, environmentalParams) {
     const avgPower = average(interval.map(r => r.power)); // watts
     const elevation = interval.map(r => r.altitude);
     const avgGrade = calculateGrade(elevation, interval);
-    const avgTemp = interval[0].temperature || environmentalParams.temperature;
+
+    // Calculate rider heading (direction of travel) using GPS coordinates
+    const heading = calculateHeading(interval);
 
     // Convert speed to m/s
     const speedMs = avgSpeed / 3.6;
@@ -52,9 +54,13 @@ function calculateCDA(records, userParams, environmentalParams) {
       return;
     }
 
+    // Get weather data for this interval
+    const intervalTime = new Date(interval[0].timestamp);
+    const environmentalParams = getWeatherForInterval(intervalTime, interval[0].lat, interval[0].lon, weatherDataPoints);
+
     // Calculate air density
     const rho = calculateAirDensity(
-      avgTemp,
+      environmentalParams.temperature,
       environmentalParams.pressure,
       environmentalParams.humidity
     );
@@ -65,9 +71,11 @@ function calculateCDA(records, userParams, environmentalParams) {
     // Total mass (rider + bike)
     const mass = userParams.riderWeight + userParams.bikeWeight;
 
-    // Calculate wind resistance component
+    // Calculate wind resistance component using rider heading and wind direction
     const windSpeedMs = (environmentalParams.windSpeed || 0) / 3.6;
-    const windYaw = environmentalParams.windDirection || 0;
+    const windDirection = environmentalParams.windDirection || 0;
+    // Calculate wind yaw angle relative to rider's heading
+    const windYaw = calculateWindYaw(heading, windDirection);
     const apparentWindSpeed = calculateApparentWindSpeed(
       speedMs,
       windSpeedMs,
@@ -104,8 +112,8 @@ function calculateCDA(records, userParams, environmentalParams) {
       validIntervals++;
 
       // Calculate elapsed time in seconds from start of activity
-      const intervalTime = new Date(interval[0].timestamp).getTime();
-      const elapsedSeconds = (intervalTime - activityStartTime) / 1000;
+      const intervalTimeMs = new Date(interval[0].timestamp).getTime();
+      const elapsedSeconds = (intervalTimeMs - activityStartTime) / 1000;
 
       cdaPerInterval.push({
         timestamp: interval[0].timestamp,
@@ -115,8 +123,15 @@ function calculateCDA(records, userParams, environmentalParams) {
         power: avgPower,
         altitude: average(elevation),
         grade: avgGrade,
+        heading: heading, // direction of travel in degrees
         lat: interval[0].lat,
         lon: interval[0].lon,
+        // Include interval-specific environmental data
+        temperature: environmentalParams.temperature,
+        windSpeed: environmentalParams.windSpeed,
+        windDirection: environmentalParams.windDirection,
+        humidity: environmentalParams.humidity,
+        pressure: environmentalParams.pressure,
         airDensity: rho,
         P_aero: P_aero,
         P_rolling: P_rolling,
@@ -249,4 +264,105 @@ function getCRR(roadSurface) {
 function average(arr) {
   if (arr.length === 0) return 0;
   return arr.reduce((sum, val) => sum + val, 0) / arr.length;
+}
+
+/**
+ * Calculate rider heading (direction of travel) from GPS coordinates
+ * @param {Array} interval - Array of records in the interval
+ * @returns {number} Heading in degrees (0-360, where 0=North, 90=East, 180=South, 270=West)
+ */
+function calculateHeading(interval) {
+  if (interval.length < 2) {
+    return 0; // Default to North if insufficient data
+  }
+
+  // Use first and last point in interval to calculate bearing
+  const start = interval[0];
+  const end = interval[interval.length - 1];
+
+  // Convert lat/lon to radians
+  const lat1 = (start.lat * Math.PI) / 180;
+  const lat2 = (end.lat * Math.PI) / 180;
+  const lon1 = (start.lon * Math.PI) / 180;
+  const lon2 = (end.lon * Math.PI) / 180;
+
+  const dLon = lon2 - lon1;
+
+  // Calculate bearing using forward azimuth formula
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) -
+            Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+
+  let bearing = Math.atan2(y, x);
+
+  // Convert from radians to degrees
+  bearing = (bearing * 180) / Math.PI;
+
+  // Normalize to 0-360
+  bearing = (bearing + 360) % 360;
+
+  return bearing;
+}
+
+/**
+ * Calculate wind yaw angle relative to rider's heading
+ * @param {number} riderHeading - Rider's heading in degrees (0-360)
+ * @param {number} windDirection - Wind direction in degrees (0-360, direction wind is coming FROM)
+ * @returns {number} Yaw angle in degrees (0=headwind, 180=tailwind, 90/-90=crosswind)
+ */
+function calculateWindYaw(riderHeading, windDirection) {
+  // Wind direction is where wind is coming FROM
+  // Rider heading is where rider is going TO
+  // Yaw angle is the difference: 0=headwind, 180=tailwind
+
+  let yaw = windDirection - riderHeading;
+
+  // Normalize to -180 to +180 range
+  while (yaw > 180) yaw -= 360;
+  while (yaw < -180) yaw += 360;
+
+  return yaw;
+}
+
+/**
+ * Get weather data for a specific interval
+ * @param {Date} intervalTime - Timestamp of the interval
+ * @param {number} lat - Latitude of the interval
+ * @param {number} lon - Longitude of the interval
+ * @param {Array} weatherDataPoints - Array of weather data points with timestamps
+ * @returns {Object} Environmental parameters for this interval
+ */
+function getWeatherForInterval(intervalTime, lat, lon, weatherDataPoints) {
+  // If no weather data points, return defaults
+  if (!weatherDataPoints || weatherDataPoints.length === 0) {
+    return {
+      temperature: 20,
+      pressure: 1013.25,
+      humidity: 50,
+      windSpeed: 10,
+      windDirection: 0
+    };
+  }
+
+  // Find the closest weather data point by time
+  const intervalMs = intervalTime.getTime();
+  let closestPoint = weatherDataPoints[0];
+  let minDiff = Math.abs(new Date(weatherDataPoints[0].timestamp).getTime() - intervalMs);
+
+  for (const point of weatherDataPoints) {
+    const pointMs = new Date(point.timestamp).getTime();
+    const diff = Math.abs(pointMs - intervalMs);
+    if (diff < minDiff) {
+      minDiff = diff;
+      closestPoint = point;
+    }
+  }
+
+  return {
+    temperature: closestPoint.temperature || 20,
+    pressure: closestPoint.pressure || 1013.25,
+    humidity: closestPoint.humidity || 50,
+    windSpeed: closestPoint.windSpeed || 0,
+    windDirection: closestPoint.windDirection || 0
+  };
 }

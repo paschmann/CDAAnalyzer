@@ -77,11 +77,37 @@ function WindIcon({ direction, size = 24 }) {
   );
 }
 
-// Get wind direction label
-function getWindDirectionLabel(degrees) {
+// Get direction label (works for both wind and heading)
+function getDirectionLabel(degrees) {
   const directions = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
   const index = Math.round(((degrees % 360) / 22.5)) % 16;
   return directions[index];
+}
+
+// Alias for backward compatibility
+function getWindDirectionLabel(degrees) {
+  return getDirectionLabel(degrees);
+}
+
+// Heading icon component (arrow pointing in direction of travel)
+function HeadingIcon({ direction, size = 24 }) {
+  return (
+    <div style={{ display: 'inline-block', width: size, height: size, verticalAlign: 'middle' }}>
+      <svg width={size} height={size} viewBox="0 0 24 24" style={{ transform: `rotate(${direction}deg)` }}>
+        {/* Arrow pointing up (North) when direction = 0 */}
+        <path
+          d="M12 2 L12 18 M12 2 L8 6 M12 2 L16 6"
+          stroke="#1890ff"
+          strokeWidth="2"
+          fill="none"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* Small circle at the tail */}
+        <circle cx="12" cy="20" r="2" fill="#1890ff" />
+      </svg>
+    </div>
+  );
 }
 
 // Component to fit map bounds to route
@@ -176,6 +202,7 @@ function Results({ analysisResults, setAnalysisResults }) {
         bikeWeight: analysisResults.parameters.bikeWeight,
         roadSurface: analysisResults.parameters.roadSurface,
         drivetrainLoss: analysisResults.parameters.drivetrainLoss || 3,
+        ftp: analysisResults.parameters.ftp,
         temperature: analysisResults.parameters.temperature,
         windSpeed: analysisResults.parameters.windSpeed,
         windDirection: analysisResults.parameters.windDirection,
@@ -187,6 +214,7 @@ function Results({ analysisResults, setAnalysisResults }) {
         bikeWeight: analysisResults.parameters.bikeWeight,
         roadSurface: analysisResults.parameters.roadSurface,
         drivetrainLoss: analysisResults.parameters.drivetrainLoss || 3,
+        ftp: analysisResults.parameters.ftp,
         temperature: analysisResults.parameters.temperature,
         windSpeed: analysisResults.parameters.windSpeed,
         windDirection: analysisResults.parameters.windDirection,
@@ -204,6 +232,57 @@ function Results({ analysisResults, setAnalysisResults }) {
 
   // Prepare route coordinates for map
   const routeCoordinates = records.map(r => [r.lat, r.lon]);
+
+  // Helper function to calculate elevation gain from data
+  const calculateElevationGain = (data) => {
+    let gain = 0;
+    for (let i = 1; i < data.length; i++) {
+      const elevationChange = data[i].altitude - data[i - 1].altitude;
+      if (elevationChange > 0) {
+        gain += elevationChange;
+      }
+    }
+    return gain;
+  };
+
+  // Helper function to calculate averages for a segment or entire ride
+  const calculateDisplayAverages = (selectedSegment, chartData, summary) => {
+    if (selectedSegment && chartData) {
+      const { start, end } = selectedSegment;
+      const segmentData = chartData.slice(start, end + 1);
+
+      if (segmentData.length === 0) {
+        return summary; // Fallback to summary if no data
+      }
+
+      return {
+        avgCDA: segmentData.reduce((sum, d) => sum + d.cda, 0) / segmentData.length,
+        avgSpeed: segmentData.reduce((sum, d) => sum + d.speed, 0) / segmentData.length,
+        avgPower: segmentData.reduce((sum, d) => sum + d.power, 0) / segmentData.length,
+        avgAltitude: segmentData.reduce((sum, d) => sum + d.altitude, 0) / segmentData.length,
+        avgGrade: segmentData.reduce((sum, d) => sum + d.grade, 0) / segmentData.length,
+        avgPAero: segmentData.reduce((sum, d) => sum + d.fullData.P_aero, 0) / segmentData.length,
+        avgPRolling: segmentData.reduce((sum, d) => sum + d.fullData.P_rolling, 0) / segmentData.length,
+        avgPGravity: segmentData.reduce((sum, d) => sum + d.fullData.P_gravity, 0) / segmentData.length,
+        avgAirDensity: segmentData.reduce((sum, d) => sum + d.fullData.airDensity, 0) / segmentData.length,
+        elevationGain: calculateElevationGain(segmentData),
+      };
+    }
+
+    // No segment selected, return entire ride summary with calculated values
+    return {
+      avgCDA: summary.avgCDA,
+      avgSpeed: summary.avgSpeed,
+      avgPower: summary.avgPower,
+      avgAltitude: chartData.reduce((sum, d) => sum + d.altitude, 0) / chartData.length,
+      avgGrade: chartData.reduce((sum, d) => sum + d.grade, 0) / chartData.length,
+      avgPAero: chartData.reduce((sum, d) => sum + d.fullData.P_aero, 0) / chartData.length,
+      avgPRolling: chartData.reduce((sum, d) => sum + d.fullData.P_rolling, 0) / chartData.length,
+      avgPGravity: chartData.reduce((sum, d) => sum + d.fullData.P_gravity, 0) / chartData.length,
+      avgAirDensity: chartData.reduce((sum, d) => sum + d.fullData.airDensity, 0) / chartData.length,
+      elevationGain: calculateElevationGain(chartData),
+    };
+  };
 
   // Prepare chart data - combine CDA intervals with elevation/speed/power
   const chartData = cdaResults.intervals.map((interval, index) => {
@@ -225,6 +304,9 @@ function Results({ analysisResults, setAnalysisResults }) {
   // Calculate the actual time range for the chart (in seconds)
   const maxTime = Math.ceil(summary.duration); // Duration is already in seconds
 
+  // Get display averages (either for selected segment or entire ride)
+  const displayAverages = calculateDisplayAverages(selectedSegment, chartData, summary);
+
   // Custom chart mouse move handler
   const handleChartMouseMove = (state) => {
     if (state && state.activeTooltipIndex !== undefined) {
@@ -242,12 +324,13 @@ function Results({ analysisResults, setAnalysisResults }) {
           P_aero: chartData[index].fullData.P_aero,
           P_rolling: chartData[index].fullData.P_rolling,
           P_gravity: chartData[index].fullData.P_gravity,
-          // Environmental data (same for whole ride, but shown for context)
-          temperature: parameters.temperature,
-          pressure: parameters.pressure,
-          humidity: parameters.humidity,
-          windSpeed: parameters.windSpeed,
-          windDirection: parameters.windDirection
+          // Interval-specific environmental data (now available per interval)
+          temperature: chartData[index].fullData.temperature || parameters.temperature,
+          pressure: chartData[index].fullData.pressure || parameters.pressure,
+          humidity: chartData[index].fullData.humidity || parameters.humidity,
+          windSpeed: chartData[index].fullData.windSpeed || parameters.windSpeed,
+          windDirection: chartData[index].fullData.windDirection || parameters.windDirection,
+          heading: chartData[index].fullData.heading || 0
         });
       }
     }
@@ -313,6 +396,16 @@ function Results({ analysisResults, setAnalysisResults }) {
     const avgPGravity = segmentData.reduce((sum, d) => sum + d.fullData.P_gravity, 0) / segmentData.length;
     const avgAirDensity = segmentData.reduce((sum, d) => sum + d.fullData.airDensity, 0) / segmentData.length;
 
+    // Calculate average heading for segment
+    const avgHeading = segmentData.reduce((sum, d) => sum + (d.fullData.heading || 0), 0) / segmentData.length;
+
+    // Calculate average environmental conditions for segment
+    const avgTemperature = segmentData.reduce((sum, d) => sum + (d.fullData.temperature || parameters.temperature), 0) / segmentData.length;
+    const avgPressure = segmentData.reduce((sum, d) => sum + (d.fullData.pressure || parameters.pressure), 0) / segmentData.length;
+    const avgHumidity = segmentData.reduce((sum, d) => sum + (d.fullData.humidity || parameters.humidity), 0) / segmentData.length;
+    const avgWindSpeed = segmentData.reduce((sum, d) => sum + (d.fullData.windSpeed || parameters.windSpeed), 0) / segmentData.length;
+    const avgWindDirection = segmentData.reduce((sum, d) => sum + (d.fullData.windDirection || parameters.windDirection), 0) / segmentData.length;
+
     // Set snapshot data to segment averages
     const startTime = segmentData[0]?.time || startIdx;
     const endTime = segmentData[segmentData.length - 1]?.time || endIdx;
@@ -328,11 +421,12 @@ function Results({ analysisResults, setAnalysisResults }) {
       P_rolling: avgPRolling,
       P_gravity: avgPGravity,
       airDensity: avgAirDensity,
-      temperature: parameters.temperature,
-      pressure: parameters.pressure,
-      humidity: parameters.humidity,
-      windSpeed: parameters.windSpeed,
-      windDirection: parameters.windDirection,
+      heading: avgHeading,
+      temperature: avgTemperature,
+      pressure: avgPressure,
+      humidity: avgHumidity,
+      windSpeed: avgWindSpeed,
+      windDirection: avgWindDirection,
       isSegment: true
     });
   };
@@ -383,6 +477,7 @@ function Results({ analysisResults, setAnalysisResults }) {
       newParams.bikeWeight !== parameters.bikeWeight ||
       newParams.roadSurface !== parameters.roadSurface ||
       newParams.drivetrainLoss !== (parameters.drivetrainLoss || 3) ||
+      newParams.ftp !== parameters.ftp ||
       newParams.temperature !== parameters.temperature ||
       newParams.windSpeed !== parameters.windSpeed ||
       newParams.windDirection !== parameters.windDirection ||
@@ -438,6 +533,7 @@ function Results({ analysisResults, setAnalysisResults }) {
       bikeWeight: parameters.bikeWeight,
       roadSurface: parameters.roadSurface,
       drivetrainLoss: parameters.drivetrainLoss || 3,
+      ftp: parameters.ftp,
       temperature: parameters.temperature,
       windSpeed: parameters.windSpeed,
       windDirection: parameters.windDirection,
@@ -449,6 +545,7 @@ function Results({ analysisResults, setAnalysisResults }) {
       bikeWeight: parameters.bikeWeight,
       roadSurface: parameters.roadSurface,
       drivetrainLoss: parameters.drivetrainLoss || 3,
+      ftp: parameters.ftp,
       temperature: parameters.temperature,
       windSpeed: parameters.windSpeed,
       windDirection: parameters.windDirection,
@@ -509,6 +606,72 @@ function Results({ analysisResults, setAnalysisResults }) {
               precision={2}
               suffix="km"
             />
+          </Card>
+        </Col>
+      </Row>
+
+      {/* Training Metrics Row */}
+      <Row gutter={16} style={{ marginBottom: '20px' }}>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="Normalized Power"
+              value={summary.normalizedPower}
+              precision={0}
+              suffix="W"
+              valueStyle={{ fontSize: '20px' }}
+            />
+            {summary.variabilityIndex && (
+              <div style={{ marginTop: '8px', fontSize: '12px', color: '#8c8c8c' }}>
+                VI: {summary.variabilityIndex.toFixed(3)}
+              </div>
+            )}
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title="Work"
+              value={summary.work}
+              precision={0}
+              suffix="kJ"
+              valueStyle={{ fontSize: '20px' }}
+            />
+            {summary.wattsPerKg && (
+              <div style={{ marginTop: '8px', fontSize: '12px', color: '#8c8c8c' }}>
+                {summary.wattsPerKg.toFixed(2)} W/kg
+              </div>
+            )}
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title={summary.intensityFactor ? "Intensity Factor" : "FTP Not Set"}
+              value={summary.intensityFactor}
+              precision={3}
+              valueStyle={{ fontSize: '20px', color: summary.intensityFactor ? (summary.intensityFactor > 0.95 ? '#ff4d4f' : summary.intensityFactor > 0.75 ? '#faad14' : '#52c41a') : '#8c8c8c' }}
+            />
+            {!summary.intensityFactor && (
+              <div style={{ marginTop: '8px', fontSize: '12px', color: '#8c8c8c' }}>
+                Set FTP to calculate
+              </div>
+            )}
+          </Card>
+        </Col>
+        <Col span={6}>
+          <Card>
+            <Statistic
+              title={summary.trainingStressScore ? "Training Stress Score" : "TSS"}
+              value={summary.trainingStressScore}
+              precision={0}
+              valueStyle={{ fontSize: '20px', color: summary.trainingStressScore ? (summary.trainingStressScore > 150 ? '#ff4d4f' : summary.trainingStressScore > 75 ? '#faad14' : '#52c41a') : '#8c8c8c' }}
+            />
+            {!summary.trainingStressScore && (
+              <div style={{ marginTop: '8px', fontSize: '12px', color: '#8c8c8c' }}>
+                Set FTP to calculate
+              </div>
+            )}
           </Card>
         </Col>
       </Row>
@@ -636,6 +799,21 @@ function Results({ analysisResults, setAnalysisResults }) {
                     />
                   </Form.Item>
                 </Col>
+                <Col span={6}>
+                  <Form.Item
+                    label="FTP (Watts)"
+                    name="ftp"
+                    tooltip="Functional Threshold Power - optional"
+                  >
+                    <InputNumber
+                      min={0}
+                      max={600}
+                      step={1}
+                      placeholder="Optional"
+                      style={{ width: '100%' }}
+                    />
+                  </Form.Item>
+                </Col>
               </Row>
               <Row gutter={16}>
                 <Col span={6}>
@@ -695,6 +873,7 @@ function Results({ analysisResults, setAnalysisResults }) {
                 {parameters.roadSurface.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}
               </Descriptions.Item>
               <Descriptions.Item label="Drivetrain Loss">{parameters.drivetrainLoss?.toFixed(1) || 3.0} %</Descriptions.Item>
+              <Descriptions.Item label="FTP">{parameters.ftp ? `${parameters.ftp} W` : 'Not Set'}</Descriptions.Item>
               <Descriptions.Item label="Temperature">{parameters.temperature.toFixed(1)} °C</Descriptions.Item>
               <Descriptions.Item label="Wind Speed">{parameters.windSpeed.toFixed(1)} km/h</Descriptions.Item>
               <Descriptions.Item label="Wind Direction">{parameters.windDirection.toFixed(0)}°</Descriptions.Item>
@@ -703,6 +882,7 @@ function Results({ analysisResults, setAnalysisResults }) {
               <Descriptions.Item label="Valid Intervals">{cdaResults.validIntervals}</Descriptions.Item>
               <Descriptions.Item label="Total Distance">{summary.totalDistance.toFixed(2)} km</Descriptions.Item>
               <Descriptions.Item label="Duration">{formatTime(summary.duration)}</Descriptions.Item>
+              <Descriptions.Item label="Elevation Gain">{displayAverages.elevationGain.toFixed(0)} m</Descriptions.Item>
             </Descriptions>
           )}
         </Spin>
@@ -864,26 +1044,23 @@ function Results({ analysisResults, setAnalysisResults }) {
               <Descriptions column={1} size="small" bordered>
                 <Descriptions.Item label="CDA">
                   <strong style={{ fontSize: '16px', color: snapshotData ? '#1890ff' : '#8c8c8c' }}>
-                    {snapshotData ? snapshotData.cda.toFixed(4) : summary.avgCDA.toFixed(4)} m²
+                    {snapshotData ? snapshotData.cda.toFixed(4) : displayAverages.avgCDA.toFixed(4)} m²
                   </strong>
                 </Descriptions.Item>
                 <Descriptions.Item label="Speed">
-                  {snapshotData ? snapshotData.speed.toFixed(1) : summary.avgSpeed.toFixed(1)} km/h
+                  {snapshotData ? snapshotData.speed.toFixed(1) : displayAverages.avgSpeed.toFixed(1)} km/h
                 </Descriptions.Item>
                 <Descriptions.Item label="Power">
-                  {snapshotData ? snapshotData.power : Math.round(summary.avgPower)} W
+                  {snapshotData ? snapshotData.power : Math.round(displayAverages.avgPower)} W
                 </Descriptions.Item>
                 <Descriptions.Item label="Altitude">
-                  {snapshotData
-                    ? snapshotData.altitude.toFixed(0)
-                    : (chartData.reduce((sum, d) => sum + d.altitude, 0) / chartData.length).toFixed(0)
-                  } m
+                  {snapshotData ? snapshotData.altitude.toFixed(0) : displayAverages.avgAltitude.toFixed(0)} m
                 </Descriptions.Item>
                 <Descriptions.Item label="Grade">
-                  {snapshotData
-                    ? snapshotData.grade.toFixed(2)
-                    : (chartData.reduce((sum, d) => sum + d.grade, 0) / chartData.length).toFixed(2)
-                  }%
+                  {snapshotData ? snapshotData.grade.toFixed(2) : displayAverages.avgGrade.toFixed(2)}%
+                </Descriptions.Item>
+                <Descriptions.Item label="Elevation Gain">
+                  {snapshotData ? 'N/A' : `${displayAverages.elevationGain.toFixed(0)} m`}
                 </Descriptions.Item>
               </Descriptions>
             </Card>
@@ -893,6 +1070,18 @@ function Results({ analysisResults, setAnalysisResults }) {
           <Col span={8}>
             <Card size="small" title="Environmental" bordered={false} style={{ background: '#f0f2f5' }}>
               <Descriptions column={1} size="small" bordered>
+                <Descriptions.Item label="Rider Heading">
+                  {snapshotData && snapshotData.heading !== undefined ? (
+                    <>
+                      <HeadingIcon direction={snapshotData.heading} size={20} />
+                      <span style={{ marginLeft: '8px' }}>
+                        {snapshotData.heading.toFixed(0)}° ({getDirectionLabel(snapshotData.heading)})
+                      </span>
+                    </>
+                  ) : (
+                    <span>N/A</span>
+                  )}
+                </Descriptions.Item>
                 <Descriptions.Item label="Temperature">
                   {snapshotData ? snapshotData.temperature.toFixed(1) : parameters.temperature.toFixed(1)} °C
                 </Descriptions.Item>
@@ -920,28 +1109,16 @@ function Results({ analysisResults, setAnalysisResults }) {
             <Card size="small" title="Power Breakdown" bordered={false} style={{ background: '#f0f2f5' }}>
               <Descriptions column={1} size="small" bordered>
                 <Descriptions.Item label="Aerodynamic">
-                  {snapshotData
-                    ? snapshotData.P_aero.toFixed(1)
-                    : (chartData.reduce((sum, d) => sum + d.fullData.P_aero, 0) / chartData.length).toFixed(1)
-                  } W
+                  {snapshotData ? snapshotData.P_aero.toFixed(1) : displayAverages.avgPAero.toFixed(1)} W
                 </Descriptions.Item>
                 <Descriptions.Item label="Rolling Resistance">
-                  {snapshotData
-                    ? snapshotData.P_rolling.toFixed(1)
-                    : (chartData.reduce((sum, d) => sum + d.fullData.P_rolling, 0) / chartData.length).toFixed(1)
-                  } W
+                  {snapshotData ? snapshotData.P_rolling.toFixed(1) : displayAverages.avgPRolling.toFixed(1)} W
                 </Descriptions.Item>
                 <Descriptions.Item label="Gravity">
-                  {snapshotData
-                    ? snapshotData.P_gravity.toFixed(1)
-                    : (chartData.reduce((sum, d) => sum + d.fullData.P_gravity, 0) / chartData.length).toFixed(1)
-                  } W
+                  {snapshotData ? snapshotData.P_gravity.toFixed(1) : displayAverages.avgPGravity.toFixed(1)} W
                 </Descriptions.Item>
                 <Descriptions.Item label="Air Density">
-                  {snapshotData
-                    ? snapshotData.airDensity.toFixed(4)
-                    : (chartData.reduce((sum, d) => sum + d.fullData.airDensity, 0) / chartData.length).toFixed(4)
-                  } kg/m³
+                  {snapshotData ? snapshotData.airDensity.toFixed(4) : displayAverages.avgAirDensity.toFixed(4)} kg/m³
                 </Descriptions.Item>
               </Descriptions>
             </Card>
