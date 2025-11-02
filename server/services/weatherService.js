@@ -112,7 +112,7 @@ async function getWeatherForRide(records, intervalMinutes = 15) {
 
   const apiKey = process.env.OPENWEATHER_API_KEY;
 
-  if (!apiKey || apiKey === 'your_api_key_here' || apiKey === 'ea5514cdb0136ec876aa10b58d717151') {
+  if (!apiKey || apiKey === 'your_api_key_here') {
     console.warn('⚠️  OpenWeatherMap API key not configured - using defaults for all intervals');
     // Return single default weather point
     const midpoint = Math.floor(records.length / 2);
