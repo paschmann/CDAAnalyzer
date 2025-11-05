@@ -19,7 +19,9 @@
       "Bash(node test-weather-api.js)",
       "Bash(curl:*)",
       "Bash(node validate-nc-data.js)",
-      "Bash(node:*)"
+      "Bash(node:*)",
+      "Bash(npm run build:*)",
+      "Bash(./start.sh:*)"
     ],
     "deny": [],
     "ask": []
